@@ -561,7 +561,7 @@ export default function App() {
             </div>
 
             <div className="login-footer text-center" style={{ marginTop: 10 }}>
-              <span className="text-sm text-muted">🟢 Supabase Cloud Database Connected</span>
+              <span className="text-sm text-muted">🟢 </span>
             </div>
           </div>
         </section>
