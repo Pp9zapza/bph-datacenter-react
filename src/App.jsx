@@ -13,7 +13,9 @@ export default function App() {
     equipments: [],
     approvals: [],
     access_logs: [],
-    checkout_audits: []
+    checkout_audits: [],
+    media_disposal_requests: [],
+    media_disposal_items: []
   });
 
   const [currentUser, setCurrentUser] = useState(null);
@@ -45,6 +47,350 @@ export default function App() {
   const [selectedErdTable, setSelectedErdTable] = useState("users");
   const [qrModalReqId, setQrModalReqId] = useState(null);
 
+  // ---- Media / IT equipment destruction (disposal) record form ----
+  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const blankDisposalForm = () => ({
+    request_no: "",
+    request_date: todayStr(),
+    requester_name: "",
+    department: "IT",
+    media_cd_dvd: false,
+    media_harddisk: false,
+    media_flashdrive: false,
+    media_tape: false,
+    items: [{ item_description: "", data_classification: "", destruction_reason: "" }],
+    requester_sign_name: "",
+    requester_sign_date: todayStr(),
+    approval_decision: "APPROVED",
+    approver_name: "",
+    approver_sign_date: todayStr(),
+    destruction_method: "DATA_WIPE",
+    destruction_method_other: "",
+    result_status: "SUCCESS",
+    officer_name: "",
+    officer_sign_date: todayStr()
+  });
+  const [disposalForm, setDisposalForm] = useState(blankDisposalForm());
+  const [disposalDetailId, setDisposalDetailId] = useState(null);
+
+  const setDisposalField = (field, value) =>
+    setDisposalForm((prev) => ({ ...prev, [field]: value }));
+
+  const addDisposalItemRow = () =>
+    setDisposalForm((prev) => ({
+      ...prev,
+      items: [...prev.items, { item_description: "", data_classification: "", destruction_reason: "" }]
+    }));
+
+  const removeDisposalItemRow = (idx) =>
+    setDisposalForm((prev) => {
+      if (prev.items.length <= 1) return prev;
+      return { ...prev, items: prev.items.filter((_, i) => i !== idx) };
+    });
+
+  const updateDisposalItemRow = (idx, field, val) =>
+    setDisposalForm((prev) => {
+      const updated = [...prev.items];
+      updated[idx] = { ...updated[idx], [field]: val };
+      return { ...prev, items: updated };
+    });
+
+  const resetDisposalForm = () => setDisposalForm(blankDisposalForm());
+
+  const handleCreateDisposalRecord = async (e) => {
+    e.preventDefault();
+    try {
+      const f = disposalForm;
+      if (!f.media_cd_dvd && !f.media_harddisk && !f.media_flashdrive && !f.media_tape) {
+        return alert("❌ กรุณาเลือกประเภทสื่อบันทึกข้อมูลอย่างน้อย 1 ประเภท");
+      }
+      const { data: newRec, error: recErr } = await supabase
+        .from('media_disposal_requests')
+        .insert([{
+          request_no: f.request_no || null,
+          request_date: f.request_date,
+          requester_name: f.requester_name,
+          department: f.department,
+          media_cd_dvd: f.media_cd_dvd,
+          media_harddisk: f.media_harddisk,
+          media_flashdrive: f.media_flashdrive,
+          media_tape: f.media_tape,
+          requester_sign_name: f.requester_sign_name,
+          requester_sign_date: f.requester_sign_date,
+          approval_decision: f.approval_decision,
+          approver_name: f.approver_name,
+          approver_sign_date: f.approver_sign_date,
+          destruction_method: f.destruction_method,
+          destruction_method_other: f.destruction_method === "OTHER" ? f.destruction_method_other : null,
+          result_status: f.result_status,
+          officer_name: f.officer_name,
+          officer_sign_date: f.officer_sign_date
+        }])
+        .select()
+        .single();
+
+      if (recErr) throw recErr;
+
+      const itemRows = f.items
+        .filter((it) => it.item_description.trim() !== "")
+        .map((it, idx) => ({
+          request_id: newRec.id,
+          seq: idx + 1,
+          item_description: it.item_description,
+          data_classification: it.data_classification,
+          destruction_reason: it.destruction_reason
+        }));
+
+      if (itemRows.length > 0) {
+        await supabase.from('media_disposal_items').insert(itemRows);
+      }
+
+      await loadDatabaseFromSupabase();
+      alert(`บันทึกแบบฟอร์มการทำลายสื่อบันทึกข้อมูลเรียบร้อยแล้ว! เลขที่ #MD-${newRec.id}`);
+      resetDisposalForm();
+    } catch (err) {
+      alert("❌ ไม่สามารถบันทึกข้อมูลได้: " + err.message);
+    }
+  };
+
+  const disposalDetailRecord = db.media_disposal_requests.find((r) => r.id === disposalDetailId) || null;
+  const disposalDetailItems = db.media_disposal_items
+    .filter((it) => it.request_id === disposalDetailId)
+    .sort((a, b) => (a.seq || 0) - (b.seq || 0));
+
+  const mediaTypeLabels = (r) => {
+    const labels = [];
+    if (r.media_cd_dvd) labels.push("CD/DVD");
+    if (r.media_harddisk) labels.push("Harddisk");
+    if (r.media_flashdrive) labels.push("Flash Drive/External Harddisk");
+    if (r.media_tape) labels.push("Tape");
+    return labels.join(", ") || "-";
+  };
+
+  const destructionMethodLabel = (r) => {
+    switch (r.destruction_method) {
+      case "CUT_SCISSORS": return "ใช้กรรไกรตัดให้ขาดออกจากกัน";
+      case "SMASH_HAMMER": return "ใช้ค้อนทุบทำลายให้แตกหัก";
+      case "DATA_WIPE": return "ใช้วิธีการลบข้อมูล";
+      case "OTHER": return `อื่นๆ: ${r.destruction_method_other || "-"}`;
+      default: return "-";
+    }
+  };
+
+  const esc = (v) =>
+    String(v ?? "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+
+  const chk = (checked) => (checked ? "☑" : "☐");
+
+  const buildDisposalPrintHtml = (r, items) => {
+    const itemRows = (items.length ? items : [{}, {}, {}])
+      .slice(0, Math.max(items.length, 4))
+      .map((it, i) => `
+        <tr>
+          <td class="center">${it.seq || (items.length ? i + 1 : "")}</td>
+          <td>${esc(it.item_description || "")}</td>
+          <td>${esc(it.data_classification || "")}</td>
+          <td>${esc(it.destruction_reason || "")}</td>
+        </tr>`).join("");
+
+    return `<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<title>แบบฟอร์มการทำลายสื่อบันทึกข้อมูล #MD-${r.id}</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Tahoma', 'Leelawadee UI', Arial, sans-serif;
+    font-size: 12.5px;
+    color: #111;
+    margin: 0;
+  }
+  .sheet { border: 1px solid #000; }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-bottom: 2px solid #000;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 6px;
+    background: #0a4c8a;
+    color: #fff; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 18px; flex-shrink: 0;
+  }
+  .brand-text .name1 { font-weight: 700; font-size: 15px; line-height: 1.15; }
+  .brand-text .name2 { font-size: 10px; letter-spacing: 1px; color: #333; }
+  .form-title { text-align: right; font-size: 11.5px; line-height: 1.4; }
+  .form-title .th { font-weight: 600; }
+  .section-bar {
+    background: #d9d9d9;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-top: 1px solid #000;
+    border-bottom: 1px solid #000;
+  }
+  .pad { padding: 8px 16px; }
+  .row2 { display: flex; }
+  .row2 > div { flex: 1; padding: 3px 0; }
+  table.items { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  table.items th, table.items td {
+    border: 1px solid #000; padding: 5px 7px; font-size: 12px; vertical-align: top;
+  }
+  table.items th { background: #f1f1f1; font-weight: 600; text-align: left; }
+  table.items td.center { text-align: center; }
+  .media-types { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 4px; }
+  .cols2 { display: flex; }
+  .cols2 > div { flex: 1; padding: 10px 16px; }
+  .cols2 > div + div { border-left: 1px solid #000; }
+  .cols3 { display: flex; }
+  .cols3 > div { flex: 1; padding: 10px 16px; }
+  .cols3 > div + div { border-left: 1px solid #000; }
+  .sign-block { margin-top: 26px; }
+  .sign-line { text-align: center; }
+  .sign-line .name { margin-top: 2px; }
+  .sign-date { text-align: center; margin-top: 4px; }
+  .method-list div { margin: 3px 0; }
+  .footer {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 16px; font-size: 10px; color: #333; border-top: 1px solid #000;
+  }
+  .print-bar {
+    text-align: center; padding: 10px;
+  }
+  .print-bar button {
+    font-size: 13px; padding: 8px 18px; cursor: pointer;
+    border: 1px solid #0a4c8a; background: #0a4c8a; color: #fff; border-radius: 6px;
+  }
+  @media print {
+    .print-bar { display: none; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+  <div class="print-bar"><button onclick="window.print()">พิมพ์ / บันทึกเป็น PDF</button></div>
+
+  <div class="sheet">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-mark">B</div>
+        <div class="brand-text">
+          <div class="name1">BANGKOK HOSPITAL</div>
+          <div class="name1" style="font-size:13px;">PATTAYA</div>
+        </div>
+      </div>
+      <div class="form-title">
+        <div class="th">แบบฟอร์มการทำลายสื่อบันทึกข้อมูล</div>
+        <div>Disposal of Media</div>
+      </div>
+    </div>
+
+    <div class="section-bar">ส่วนที่ 1 สำหรับผู้ขอดำเนินการ</div>
+    <div class="pad">
+      <div class="row2">
+        <div>เลขที่คำขอ : ${esc(r.request_no || `MD-${r.id}`)}</div>
+        <div>วันที่ร้องขอ : ${esc(r.request_date || "")}</div>
+      </div>
+      <div class="row2">
+        <div>ผู้ขอดำเนินการ : ${esc(r.requester_name || "")}</div>
+        <div>หน่วยงาน : ${esc(r.department || "")}</div>
+      </div>
+      <div style="margin-top:6px;">ประเภทสื่อบันทึกข้อมูล :</div>
+      <div class="media-types">
+        <div>${chk(r.media_cd_dvd)} CD/DVD</div>
+        <div>${chk(r.media_harddisk)} Harddisk</div>
+        <div>${chk(r.media_flashdrive)} Flash Drive/External Harddisk</div>
+        <div>${chk(r.media_tape)} Tape</div>
+      </div>
+      <table class="items">
+        <thead>
+          <tr>
+            <th style="width:50px;">ลำดับ</th>
+            <th>รายการสื่อบันทึกข้อมูล</th>
+            <th style="width:110px;">ชั้นข้อมูล</th>
+            <th style="width:160px;">สาเหตุของการทำลาย</th>
+          </tr>
+        </thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+    </div>
+
+    <div class="section-bar">ส่วนที่ 2 สำหรับการอนุมัติ</div>
+    <div class="cols2">
+      <div>
+        <div style="font-weight:600; margin-bottom:6px;">ผู้ขอดำเนินการ</div>
+        <div>เพื่อโปรดพิจารณา</div>
+        <div class="sign-block">
+          <div class="sign-line">ลงชื่อ : ${esc(r.requester_sign_name || "")}</div>
+          <div class="sign-line">( ${esc(r.requester_sign_name || "")} )</div>
+          <div class="sign-date">วันที่ : ${esc(r.requester_sign_date || "")}</div>
+        </div>
+      </div>
+      <div>
+        <div style="font-weight:600; margin-bottom:6px;">ผู้อนุมัติ</div>
+        <div>${chk(r.approval_decision === "APPROVED")} อนุมัติ</div>
+        <div>${chk(r.approval_decision === "REJECTED")} ไม่อนุมัติ</div>
+        <div class="sign-block">
+          <div class="sign-line">ลงชื่อ : ${esc(r.approver_name || "")}</div>
+          <div class="sign-line">( ${esc(r.approver_name || "")} )</div>
+          <div class="sign-date">วันที่ : ${esc(r.approver_sign_date || "")}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-bar">ส่วนที่ 3 สำหรับเจ้าหน้าที่ที่รับผิดชอบ</div>
+    <div class="cols2">
+      <div>
+        <div style="font-weight:600; margin-bottom:6px;">วิธีการทำลายสื่อบันทึกข้อมูล :</div>
+        <div class="method-list">
+          <div>${chk(r.destruction_method === "CUT_SCISSORS")} ใช้กรรไกรตัดให้ขาดออกจากกัน</div>
+          <div>${chk(r.destruction_method === "SMASH_HAMMER")} ใช้ค้อนทุบทำลายให้แตกหัก</div>
+          <div>${chk(r.destruction_method === "DATA_WIPE")} ใช้วิธีการลบข้อมูล</div>
+          <div>${chk(r.destruction_method === "OTHER")} อื่นๆ ระบุ ${esc(r.destruction_method === "OTHER" ? (r.destruction_method_other || "") : "")}</div>
+        </div>
+      </div>
+      <div>
+        <div style="font-weight:600; margin-bottom:6px;">ผลการดำเนินการ</div>
+        <div>${chk(r.result_status === "SUCCESS")} ดำเนินการสำเร็จ</div>
+        <div>${chk(r.result_status === "FAILED")} ดำเนินการไม่สำเร็จ</div>
+        <div class="sign-block">
+          <div class="sign-line">ลงชื่อ : ${esc(r.officer_name || "")}</div>
+          <div class="sign-line">( ${esc(r.officer_name || "")} )</div>
+          <div class="sign-date">วันที่ : ${esc(r.officer_sign_date || "")}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div>FM-SMO-020 Rev.0</div>
+      <div>หน้า 1</div>
+    </div>
+  </div>
+</body>
+</html>`;
+  };
+
+  const handlePrintDisposal = (r) => {
+    const items = db.media_disposal_items
+      .filter((it) => it.request_id === r.id)
+      .sort((a, b) => (a.seq || 0) - (b.seq || 0));
+    const html = buildDisposalPrintHtml(r, items);
+    const w = window.open("", "_blank");
+    if (!w) {
+      alert("❌ เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป กรุณาอนุญาต Pop-up สำหรับเว็บนี้แล้วลองอีกครั้ง");
+      return;
+    }
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+  };
+
   const showToast = (message) => {
     setToastMsg(message);
     setTimeout(() => {
@@ -54,14 +400,16 @@ export default function App() {
 
   const loadDatabaseFromSupabase = async () => {
     try {
-      const [usersRes, reqsRes, visRes, eqRes, appRes, logsRes, auditsRes] = await Promise.all([
+      const [usersRes, reqsRes, visRes, eqRes, appRes, logsRes, auditsRes, mdReqRes, mdItemsRes] = await Promise.all([
         supabase.from('users').select('*'),
         supabase.from('requests').select('*'),
         supabase.from('visitors').select('*'),
         supabase.from('equipments').select('*'),
         supabase.from('approvals').select('*'),
         supabase.from('access_logs').select('*'),
-        supabase.from('checkout_audits').select('*')
+        supabase.from('checkout_audits').select('*'),
+        supabase.from('media_disposal_requests').select('*').order('id', { ascending: false }),
+        supabase.from('media_disposal_items').select('*')
       ]);
 
       setDb({
@@ -71,7 +419,9 @@ export default function App() {
         equipments: eqRes.data || [],
         approvals: appRes.data || [],
         access_logs: logsRes.data || [],
-        checkout_audits: auditsRes.data || []
+        checkout_audits: auditsRes.data || [],
+        media_disposal_requests: mdReqRes.data || [],
+        media_disposal_items: mdItemsRes.data || []
       });
     } catch (err) {
       console.error("Error loading from Supabase:", err);
@@ -644,6 +994,16 @@ export default function App() {
                 </button>
               )}
 
+              {["SUPERVISOR"].includes(currentUser.role) && (
+                <button
+                  className={`nav-item ${currentTab === "media-disposal" ? "active" : ""}`}
+                  onClick={() => switchTab("media-disposal")}
+                >
+                  <span>บันทึกการทำลายสื่อบันทึกข้อมูล (Media Disposal)</span>
+                  <span className="counter-pill">{db.media_disposal_requests.length}</span>
+                </button>
+              )}
+
               {["GATEKEEPER"].includes(currentUser.role) && (
                 <button
                   className={`nav-item ${currentTab === "gatekeeper" ? "active" : ""}`}
@@ -1019,6 +1379,342 @@ export default function App() {
                 </section>
               )}
 
+              {currentTab === "media-disposal" && (
+                <section className="tab-content active">
+                  <div className="page-header">
+                    <h2>แบบฟอร์มการทำลายสื่อบันทึกข้อมูล (Disposal of Media)</h2>
+                    <p>บันทึกการขอ อนุมัติ และดำเนินการทำลายสื่อบันทึกข้อมูล/อุปกรณ์ IT ตามแบบฟอร์ม FM-SMO-020</p>
+                  </div>
+
+                  <form onSubmit={handleCreateDisposalRecord} className="glass-card form-card">
+                    <div className="form-section">
+                      <h3 className="section-title">ส่วนที่ 1: สำหรับผู้ขอดำเนินการ</h3>
+                      <div className="form-grid cols-3">
+                        <div className="form-group">
+                          <label>เลขที่คำขอ</label>
+                          <input
+                            type="text"
+                            placeholder="เว้นว่างให้ระบบสร้างอัตโนมัติ"
+                            value={disposalForm.request_no}
+                            onChange={(e) => setDisposalField("request_no", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>วันที่ร้องขอ <span className="required">*</span></label>
+                          <input
+                            type="date"
+                            required
+                            value={disposalForm.request_date}
+                            onChange={(e) => setDisposalField("request_date", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>หน่วยงาน <span className="required">*</span></label>
+                          <input
+                            type="text"
+                            required
+                            value={disposalForm.department}
+                            onChange={(e) => setDisposalField("department", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group col-span-2">
+                          <label>ผู้ขอดำเนินการ <span className="required">*</span></label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="เช่น ชาคริต ทศโชติรัตน์"
+                            value={disposalForm.requester_name}
+                            onChange={(e) => setDisposalField("requester_name", e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="form-group" style={{ marginTop: 16 }}>
+                        <label>ประเภทสื่อบันทึกข้อมูล <span className="required">*</span></label>
+                        <div style={{ display: "flex", gap: 20, flexWrap: "wrap", marginTop: 6 }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                            <input
+                              type="checkbox"
+                              checked={disposalForm.media_cd_dvd}
+                              onChange={(e) => setDisposalField("media_cd_dvd", e.target.checked)}
+                            />
+                            CD/DVD
+                          </label>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                            <input
+                              type="checkbox"
+                              checked={disposalForm.media_harddisk}
+                              onChange={(e) => setDisposalField("media_harddisk", e.target.checked)}
+                            />
+                            Harddisk
+                          </label>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                            <input
+                              type="checkbox"
+                              checked={disposalForm.media_flashdrive}
+                              onChange={(e) => setDisposalField("media_flashdrive", e.target.checked)}
+                            />
+                            Flash Drive/External Harddisk
+                          </label>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                            <input
+                              type="checkbox"
+                              checked={disposalForm.media_tape}
+                              onChange={(e) => setDisposalField("media_tape", e.target.checked)}
+                            />
+                            Tape
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="section-header-inline" style={{ marginTop: 20 }}>
+                        <h3 className="section-title" style={{ marginBottom: 0 }}>รายการสื่อบันทึกข้อมูล</h3>
+                        <button type="button" className="btn btn-sm btn-outline" onClick={addDisposalItemRow}>
+                          เพิ่มรายการ
+                        </button>
+                      </div>
+                      <div className="table-responsive" style={{ marginTop: 10 }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: 40 }}>ลำดับ</th>
+                              <th>รายการสื่อบันทึกข้อมูล</th>
+                              <th>ชั้นข้อมูล</th>
+                              <th>สาเหตุของการทำลาย</th>
+                              <th style={{ width: 60 }}>จัดการ</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {disposalForm.items.map((it, index) => (
+                              <tr key={index}>
+                                <td>{index + 1}</td>
+                                <td>
+                                  <input
+                                    type="text"
+                                    placeholder="เช่น HDD WD 1TB S/N: WXD2A51LEDY0"
+                                    value={it.item_description}
+                                    onChange={(e) => updateDisposalItemRow(index, "item_description", e.target.value)}
+                                  />
+                                </td>
+                                <td>
+                                  <input
+                                    type="text"
+                                    placeholder="เช่น ลับ/ความลับ"
+                                    value={it.data_classification}
+                                    onChange={(e) => updateDisposalItemRow(index, "data_classification", e.target.value)}
+                                  />
+                                </td>
+                                <td>
+                                  <input
+                                    type="text"
+                                    placeholder="เช่น เสีย"
+                                    value={it.destruction_reason}
+                                    onChange={(e) => updateDisposalItemRow(index, "destruction_reason", e.target.value)}
+                                  />
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-danger"
+                                    onClick={() => removeDisposalItemRow(index)}
+                                  >
+                                    🗑️
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div className="form-section">
+                      <h3 className="section-title">ส่วนที่ 2: สำหรับการอนุมัติ</h3>
+                      <div className="form-grid cols-2">
+                        <div className="form-group">
+                          <label>ผู้ขอดำเนินการ (ลงชื่อ) <span className="required">*</span></label>
+                          <input
+                            type="text"
+                            required
+                            value={disposalForm.requester_sign_name}
+                            onChange={(e) => setDisposalField("requester_sign_name", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>วันที่ลงชื่อ (ผู้ขอดำเนินการ)</label>
+                          <input
+                            type="date"
+                            value={disposalForm.requester_sign_date}
+                            onChange={(e) => setDisposalField("requester_sign_date", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>ผลการอนุมัติ <span className="required">*</span></label>
+                          <select
+                            value={disposalForm.approval_decision}
+                            onChange={(e) => setDisposalField("approval_decision", e.target.value)}
+                          >
+                            <option value="APPROVED">อนุมัติ</option>
+                            <option value="REJECTED">ไม่อนุมัติ</option>
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>ผู้อนุมัติ (ลงชื่อ) <span className="required">*</span></label>
+                          <input
+                            type="text"
+                            required
+                            value={disposalForm.approver_name}
+                            onChange={(e) => setDisposalField("approver_name", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>วันที่ลงชื่อ (ผู้อนุมัติ)</label>
+                          <input
+                            type="date"
+                            value={disposalForm.approver_sign_date}
+                            onChange={(e) => setDisposalField("approver_sign_date", e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="form-section">
+                      <h3 className="section-title">ส่วนที่ 3: สำหรับเจ้าหน้าที่ที่รับผิดชอบ</h3>
+                      <div className="form-grid cols-2">
+                        <div className="form-group">
+                          <label>วิธีการทำลายสื่อบันทึกข้อมูล <span className="required">*</span></label>
+                          <select
+                            value={disposalForm.destruction_method}
+                            onChange={(e) => setDisposalField("destruction_method", e.target.value)}
+                          >
+                            <option value="CUT_SCISSORS">ใช้กรรไกรตัดให้ขาดออกจากกัน</option>
+                            <option value="SMASH_HAMMER">ใช้ค้อนทุบทำลายให้แตกหัก</option>
+                            <option value="DATA_WIPE">ใช้วิธีการลบข้อมูล</option>
+                            <option value="OTHER">อื่นๆ (ระบุ)</option>
+                          </select>
+                        </div>
+                        {disposalForm.destruction_method === "OTHER" && (
+                          <div className="form-group">
+                            <label>ระบุวิธีการอื่นๆ <span className="required">*</span></label>
+                            <input
+                              type="text"
+                              required
+                              value={disposalForm.destruction_method_other}
+                              onChange={(e) => setDisposalField("destruction_method_other", e.target.value)}
+                            />
+                          </div>
+                        )}
+                        <div className="form-group">
+                          <label>ผลการดำเนินการ <span className="required">*</span></label>
+                          <select
+                            value={disposalForm.result_status}
+                            onChange={(e) => setDisposalField("result_status", e.target.value)}
+                          >
+                            <option value="SUCCESS">ดำเนินการสำเร็จ</option>
+                            <option value="FAILED">ดำเนินการไม่สำเร็จ</option>
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>เจ้าหน้าที่ผู้รับผิดชอบ (ลงชื่อ) <span className="required">*</span></label>
+                          <input
+                            type="text"
+                            required
+                            value={disposalForm.officer_name}
+                            onChange={(e) => setDisposalField("officer_name", e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>วันที่ลงชื่อ (เจ้าหน้าที่)</label>
+                          <input
+                            type="date"
+                            value={disposalForm.officer_sign_date}
+                            onChange={(e) => setDisposalField("officer_sign_date", e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="form-actions">
+                      <button type="button" className="btn btn-secondary" onClick={resetDisposalForm}>
+                        ยกเลิก / ล้างข้อมูล
+                      </button>
+                      <button type="submit" className="btn btn-primary btn-lg">
+                        บันทึกแบบฟอร์มการทำลายสื่อบันทึกข้อมูล
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="glass-card" style={{ marginTop: 25 }}>
+                    <h3 className="card-title">ประวัติการทำลายสื่อบันทึกข้อมูล (Disposal Records)</h3>
+                    <div className="table-responsive">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>เลขที่</th>
+                            <th>วันที่ร้องขอ</th>
+                            <th>ผู้ขอดำเนินการ</th>
+                            <th>ประเภทสื่อ</th>
+                            <th>ผลการอนุมัติ</th>
+                            <th>ผลการดำเนินการ</th>
+                            <th style={{ width: 90 }}>จัดการ</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {db.media_disposal_requests.length === 0 ? (
+                            <tr>
+                              <td colSpan="7" className="text-center text-sm">
+                                ยังไม่มีบันทึกการทำลายสื่อบันทึกข้อมูลในระบบ
+                              </td>
+                            </tr>
+                          ) : (
+                            db.media_disposal_requests.map((r) => (
+                              <tr key={r.id}>
+                                <td><strong>#MD-{r.id}</strong></td>
+                                <td>{r.request_date}</td>
+                                <td>{r.requester_name}</td>
+                                <td>{mediaTypeLabels(r)}</td>
+                                <td>
+                                  {r.approval_decision === "APPROVED" ? (
+                                    <span className="badge badge-approved">อนุมัติ</span>
+                                  ) : r.approval_decision === "REJECTED" ? (
+                                    <span className="badge badge-rejected">ไม่อนุมัติ</span>
+                                  ) : (
+                                    <span className="badge badge-pending">รอดำเนินการ</span>
+                                  )}
+                                </td>
+                                <td>
+                                  {r.result_status === "SUCCESS" ? (
+                                    <span className="badge badge-approved">สำเร็จ</span>
+                                  ) : (
+                                    <span className="badge badge-flagged">ไม่สำเร็จ</span>
+                                  )}
+                                </td>
+                                <td>
+                                  <div style={{ display: "flex", gap: 6 }}>
+                                    <button
+                                      className="btn btn-sm btn-outline"
+                                      onClick={() => setDisposalDetailId(r.id)}
+                                    >
+                                      ดูรายละเอียด
+                                    </button>
+                                    <button
+                                      className="btn btn-sm btn-secondary"
+                                      onClick={() => handlePrintDisposal(r)}
+                                    >
+                                      🖨️ พิมพ์/PDF
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
+              )}
+
               {currentTab === "gatekeeper" && (
                 <section className="tab-content active">
                   <div className="page-header">
@@ -1356,6 +2052,76 @@ export default function App() {
                 </div>
                 <div className="modal-footer">
                   <button className="btn btn-primary" onClick={() => setQrModalReqId(null)}>
+                    ปิดหน้าต่าง
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {disposalDetailRecord && (
+            <div className="modal-backdrop">
+              <div className="modal-card" style={{ maxWidth: 600 }}>
+                <div className="modal-header">
+                  <h3>รายละเอียดการทำลายสื่อบันทึกข้อมูล #MD-{disposalDetailRecord.id}</h3>
+                  <button className="modal-close" onClick={() => setDisposalDetailId(null)}>
+                    &times;
+                  </button>
+                </div>
+                <div className="modal-body" style={{ textAlign: "left" }}>
+                  <p><strong>เลขที่คำขอ:</strong> {disposalDetailRecord.request_no || `MD-${disposalDetailRecord.id}`}</p>
+                  <p><strong>วันที่ร้องขอ:</strong> {disposalDetailRecord.request_date}</p>
+                  <p><strong>ผู้ขอดำเนินการ:</strong> {disposalDetailRecord.requester_name} ({disposalDetailRecord.department})</p>
+                  <p><strong>ประเภทสื่อบันทึกข้อมูล:</strong> {mediaTypeLabels(disposalDetailRecord)}</p>
+
+                  <div className="table-responsive" style={{ margin: "12px 0" }}>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>ลำดับ</th>
+                          <th>รายการ</th>
+                          <th>ชั้นข้อมูล</th>
+                          <th>สาเหตุ</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {disposalDetailItems.length === 0 ? (
+                          <tr><td colSpan="4" className="text-center text-sm">ไม่มีรายการ</td></tr>
+                        ) : (
+                          disposalDetailItems.map((it) => (
+                            <tr key={it.id}>
+                              <td>{it.seq}</td>
+                              <td>{it.item_description}</td>
+                              <td>{it.data_classification}</td>
+                              <td>{it.destruction_reason}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <p><strong>ผู้ขอดำเนินการ (ลงชื่อ):</strong> {disposalDetailRecord.requester_sign_name} ({disposalDetailRecord.requester_sign_date})</p>
+                  <p>
+                    <strong>ผลการอนุมัติ:</strong>{" "}
+                    {disposalDetailRecord.approval_decision === "APPROVED" ? "อนุมัติ" : disposalDetailRecord.approval_decision === "REJECTED" ? "ไม่อนุมัติ" : "รอดำเนินการ"}
+                    {" "}โดย {disposalDetailRecord.approver_name} ({disposalDetailRecord.approver_sign_date})
+                  </p>
+                  <p><strong>วิธีการทำลาย:</strong> {destructionMethodLabel(disposalDetailRecord)}</p>
+                  <p>
+                    <strong>ผลการดำเนินการ:</strong>{" "}
+                    {disposalDetailRecord.result_status === "SUCCESS" ? "ดำเนินการสำเร็จ" : "ดำเนินการไม่สำเร็จ"}
+                    {" "}โดย {disposalDetailRecord.officer_name} ({disposalDetailRecord.officer_sign_date})
+                  </p>
+                </div>
+                <div className="modal-footer" style={{ gap: 10 }}>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => handlePrintDisposal(disposalDetailRecord)}
+                  >
+                    🖨️ พิมพ์/PDF
+                  </button>
+                  <button className="btn btn-primary" onClick={() => setDisposalDetailId(null)}>
                     ปิดหน้าต่าง
                   </button>
                 </div>
