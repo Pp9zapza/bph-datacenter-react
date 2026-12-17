@@ -5,6 +5,25 @@ import './App.css';
 const SESSION_KEY = "DC_ACCESS_CURRENT_USER_V2";
 const THEME_STORAGE_KEY = "DC_ACCESS_THEME_V1";
 
+const THAI_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+
+const todayStr = () => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
+const formatWorkPeriod = (dateStr, start, end) => {
+  if (!dateStr || !start || !end) return "";
+  const [year, month, day] = dateStr.split("-");
+  const monthLabel = THAI_MONTHS[Number(month) - 1];
+  if (!monthLabel) return "";
+  // ถ้าต้องการแสดงปี พ.ศ. ให้เปลี่ยน ${year} เป็น ${Number(year) + 543}
+  return `${Number(day)} ${monthLabel} ${year} (${start} - ${end} น.)`;
+};
+
 export default function App() {
   const [db, setDb] = useState({
     users: [],
@@ -33,7 +52,9 @@ export default function App() {
   const [reqDept, setReqDept] = useState("");
   const [reqPhone, setReqPhone] = useState("");
   const [reqPurposeCategory, setReqPurposeCategory] = useState("GENERAL_SERVICE");
-  const [reqTimeframe, setReqTimeframe] = useState("23 ก.ค. 2026 (09:00 - 17:00 น.)");
+  const [reqVisitDate, setReqVisitDate] = useState(() => todayStr());
+  const [reqStartTime, setReqStartTime] = useState("09:00");
+  const [reqEndTime, setReqEndTime] = useState("17:00");
   const [reqPurposeDetail, setReqPurposeDetail] = useState("เข้าซ่อมบำรุงและเปลี่ยนพาวเวอร์ซัพพลาย Dell PowerEdge R750 พร้อมตรวจสอบสถานะระบบ");
   const [visitorsInput, setVisitorsInput] = useState([{ name: "", id: "" }]);
   const [equipmentsInput, setEquipmentsInput] = useState([{ name: "", qty: 1 }]);
@@ -48,7 +69,6 @@ export default function App() {
   const [qrModalReqId, setQrModalReqId] = useState(null);
 
   // ---- Media / IT equipment destruction (disposal) record form ----
-  const todayStr = () => new Date().toISOString().slice(0, 10);
   const blankDisposalForm = () => ({
     request_no: "",
     request_date: todayStr(),
@@ -563,7 +583,9 @@ export default function App() {
   const resetRequestForm = () => {
     setReqPhone("");
     setReqPurposeCategory("GENERAL_SERVICE");
-    setReqTimeframe("23 ก.ค. 2026 (09:00 - 17:00 น.)");
+    setReqVisitDate(todayStr());
+    setReqStartTime("09:00");
+    setReqEndTime("17:00");
     setReqPurposeDetail("เข้าซ่อมบำรุงและเปลี่ยนพาวเวอร์ซัพพลาย Dell PowerEdge R750 พร้อมตรวจสอบสถานะระบบ");
     setVisitorsInput([{ name: "", id: "" }]);
     setEquipmentsInput([{ name: "", qty: 1 }]);
@@ -571,6 +593,15 @@ export default function App() {
 
   const handleCreateRequest = async (e) => {
     e.preventDefault();
+    if (!reqVisitDate || !reqStartTime || !reqEndTime) {
+      return alert("❌ กรุณาเลือกวันที่และช่วงเวลาขอเข้าปฏิบัติงานให้ครบถ้วน");
+    }
+    if (reqStartTime >= reqEndTime) {
+      return alert("❌ เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น");
+    }
+
+    const formattedTimeframe = formatWorkPeriod(reqVisitDate, reqStartTime, reqEndTime);
+
     try {
       const { data: newReq, error: reqErr } = await supabase
         .from('requests')
@@ -579,7 +610,7 @@ export default function App() {
           purpose: `${reqPurposeDetail} (${reqPurposeCategory})`,
           purpose_category: reqPurposeCategory,
           status: "PENDING",
-          timeframe: reqTimeframe
+          timeframe: formattedTimeframe
         }])
         .select()
         .single();
@@ -1102,12 +1133,41 @@ export default function App() {
                         </div>
                         <div className="form-group">
                           <label>ช่วงเวลาขอเข้าปฏิบัติงาน <span className="required">*</span></label>
-                          <input
-                            type="text"
-                            required
-                            value={reqTimeframe}
-                            onChange={(e) => setReqTimeframe(e.target.value)}
-                          />
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                            <input
+                              type="date"
+                              required
+                              style={{ flex: "1 1 150px", width: "auto", minWidth: 140 }}
+                              value={reqVisitDate}
+                              onChange={(e) => setReqVisitDate(e.target.value)}
+                            />
+                            <input
+                              type="time"
+                              required
+                              style={{ flex: "1 1 110px", width: "auto", minWidth: 105 }}
+                              value={reqStartTime}
+                              onChange={(e) => setReqStartTime(e.target.value)}
+                            />
+                            <span>ถึง</span>
+                            <input
+                              type="time"
+                              required
+                              style={{ flex: "1 1 110px", width: "auto", minWidth: 105 }}
+                              value={reqEndTime}
+                              onChange={(e) => setReqEndTime(e.target.value)}
+                            />
+                          </div>
+                          {reqStartTime && reqEndTime && reqStartTime >= reqEndTime ? (
+                            <small style={{ display: "block", marginTop: 6, color: "#ef4444" }}>
+                              เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น
+                            </small>
+                          ) : (
+                            reqVisitDate && reqStartTime && reqEndTime && (
+                              <small className="text-muted" style={{ display: "block", marginTop: 6 }}>
+                                จะบันทึกเป็น: {formatWorkPeriod(reqVisitDate, reqStartTime, reqEndTime)}
+                              </small>
+                            )
+                          )}
                         </div>
                         <div className="form-group col-span-2">
                           <label>รายละเอียดวัตถุประสงค์โดยย่อ <span className="required">*</span></label>
