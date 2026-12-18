@@ -1,0 +1,12 @@
+import React,{useState,useEffect} from 'react';
+import {supabase} from './supabaseClient';
+import './RolePages.css';
+export default function RolePages({user,logout}){
+ const gate=user.role==='GATEKEEPER';
+ const [code,setCode]=useState(''),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[rows,setRows]=useState([]),[search,setSearch]=useState('');
+ async function load(){setBusy(true);try{const {data,error}=await supabase.rpc('role_audit_list');if(error)throw error;setRows(data||[]);setMsg('');}catch{setMsg('โหลดข้อมูลไม่สำเร็จ');}finally{setBusy(false);}}
+ useEffect(()=>{if(!gate)load();},[gate]);
+ async function verify(e){e.preventDefault();setBusy(true);setMsg('');try{const {data,error}=await supabase.rpc('verify_request_code',{p_code:code});if(error)throw error;setMsg(data.ok?'ยืนยันสำเร็จ REQ-'+data.request_id:data.message||'รหัสไม่ถูกต้อง หมดอายุ หรือถูกใช้แล้ว');setCode('');}catch{setMsg('ตรวจสอบไม่สำเร็จ');}finally{setBusy(false);}}
+ const filtered=rows.filter(r=>JSON.stringify(r).toLowerCase().includes(search.toLowerCase()));
+ return <div className="rp"><header><div><small>BPH DATA CENTER</small><h1>{gate?'Access Verification':'Audit Dashboard'}</h1></div><button onClick={logout}>ออกจากระบบ</button></header><main><p>{user.name} · {user.role}</p>{gate?<form onSubmit={verify}><h2>ยืนยันรหัสคำร้อง</h2><p>กรอกรหัส 6 หลักจาก LINE</p><input aria-label="รหัสยืนยัน" inputMode="numeric" autoComplete="off" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,''))}/><button disabled={busy||code.length!==6}>ตรวจสอบและยืนยัน</button></form>:<><div className="rp-stats">{[['คำร้อง',rows.length],['อนุมัติ',rows.filter(r=>r.status==='APPROVED').length],['ยืนยันแล้ว',rows.filter(r=>r.verified_at).length]].map(([k,v])=><article key={k}>{k}<h2>{v}</h2></article>)}</div><input placeholder="ค้นหาคำร้อง" value={search} onChange={e=>setSearch(e.target.value)}/><button disabled={busy} onClick={load}>รีเฟรช</button><div className="rp-table"><table><thead><tr>{['คำร้อง','สถานะ','วัตถุประสงค์','ผู้ยืนยัน','เวลายืนยัน'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{filtered.map(r=><tr key={r.request_id}><td>REQ-{r.request_id}</td><td>{r.verified_at?'VERIFIED':r.status}</td><td>{r.purpose}</td><td>{r.verifier||'—'}</td><td>{r.verified_at?new Date(r.verified_at).toLocaleString('th-TH'):'—'}</td></tr>)}</tbody></table></div></>}{msg&&<p role="status">{msg}</p>}</main></div>;
+}

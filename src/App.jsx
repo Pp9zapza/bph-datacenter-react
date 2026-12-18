@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
 import './App.css';
+import LineConnect from './LineConnect';
+import RolePages from './RolePages';
 
-const SESSION_KEY = "DC_ACCESS_CURRENT_USER_V2";
 const THEME_STORAGE_KEY = "DC_ACCESS_THEME_V1";
 
 const THAI_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
@@ -38,7 +39,14 @@ export default function App() {
   });
 
   const [currentUser, setCurrentUser] = useState(null);
-  const [currentTab, setCurrentTab] = useState("create-request");
+  const [currentTab, setCurrentTab] = useState("dashboard");
+  const [dashboardError, setDashboardError] = useState(null);
+  const [requestSearch, setRequestSearch] = useState("");
+  const [requestStatus, setRequestStatus] = useState("ALL");
+  const [requestSort, setRequestSort] = useState("new");
+  const [approvalSearch, setApprovalSearch] = useState("");
+  const [dashboardBusy, setDashboardBusy] = useState(false);
+  const [dashboardUpdated, setDashboardUpdated] = useState(null);
   const [theme, setTheme] = useState("enterprise");
   const [toastMsg, setToastMsg] = useState("");
 
@@ -418,7 +426,7 @@ export default function App() {
     }, 3000);
   };
 
-  const loadDatabaseFromSupabase = async () => {
+  const loadDatabaseFromSupabase = async (isActive = () => true) => {
     try {
       const [usersRes, reqsRes, visRes, eqRes, appRes, logsRes, auditsRes, mdReqRes, mdItemsRes] = await Promise.all([
         supabase.from('users').select('*'),
@@ -432,6 +440,9 @@ export default function App() {
         supabase.from('media_disposal_items').select('*')
       ]);
 
+      if (!isActive()) return;
+      setDashboardError(reqsRes.error ? reqsRes.error.message : null);
+      setDashboardUpdated(reqsRes.error ? null : new Date());
       setDb({
         users: usersRes.data || [],
         requests: reqsRes.data || [],
@@ -444,6 +455,7 @@ export default function App() {
         media_disposal_items: mdItemsRes.data || []
       });
     } catch (err) {
+      if (isActive()) setDashboardError(err.message || "โหลดข้อมูลไม่สำเร็จ");
       console.error("Error loading from Supabase:", err);
     }
   };
@@ -453,15 +465,33 @@ export default function App() {
     setTheme(savedTheme);
     document.documentElement.setAttribute("data-theme", savedTheme);
 
-    loadDatabaseFromSupabase();
-
-    try {
-      const savedUser = sessionStorage.getItem(SESSION_KEY);
-      if (savedUser) {
-        const parsedUser = JSON.parse(savedUser);
-        applyUserSession(parsedUser);
+    let active = true;
+    let version = 0;
+    const sync = async (session, ticket) => {
+      if (!active || ticket !== version) return;
+      if (!session) {
+        setCurrentUser(null);
+        setDb(prev => Object.fromEntries(Object.keys(prev).map(key => [key, []])));
+        return;
       }
-    } catch (e) {}
+      const { data, error } = await supabase.from('users')
+        .select('user_id,auth_user_id,email,name,department,role')
+        .eq('auth_user_id', session.user.id).single();
+      if (!active || ticket !== version) return;
+      if (error || !data) {
+        setCurrentUser(null);
+        showToast('ไม่สามารถโหลดบัญชีผู้ใช้ได้');
+        return;
+      }
+      applyUserSession(data);
+      await loadDatabaseFromSupabase(() => active && ticket === version);
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED') return;
+      const ticket = ++version;
+      setTimeout(() => { void sync(session, ticket); }, 0);
+    });
+    return () => { active = false; subscription.unsubscribe(); };
   }, []);
 
   const toggleAppTheme = () => {
@@ -476,11 +506,11 @@ export default function App() {
     setReqName(user.name || "");
     setReqDept(user.department || "");
     switch (user.role) {
-      case "REQUESTER": setCurrentTab("create-request"); break;
-      case "SUPERVISOR": setCurrentTab("approvals"); break;
-      case "GATEKEEPER": setCurrentTab("gatekeeper"); break;
-      case "AUDITOR": setCurrentTab("audits"); break;
-      default: setCurrentTab("create-request");
+      case "REQUESTER": setCurrentTab("dashboard"); break;
+      case "SUPERVISOR": setCurrentTab("dashboard"); break;
+      case "GATEKEEPER": setCurrentTab("dashboard"); break;
+      case "AUDITOR": setCurrentTab("dashboard"); break;
+      default: setCurrentTab("dashboard");
     }
   };
 
@@ -492,70 +522,39 @@ export default function App() {
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     const email = loginEmail.trim().toLowerCase();
-    const pass = loginPassword;
-
-    if (isRegisterMode) {
-      const name = registerName.trim();
-      const dept = registerDept.trim();
-      if (!name || !dept) return alert("❌ กรุณากรอกชื่อและแผนก/บริษัทให้ครบถ้วน");
-
-      try {
-        const { data: existingUser } = await supabase
-          .from('users')
-          .select('*')
-          .eq('email', email)
-          .maybeSingle();
-
-        if (existingUser) {
-          return alert("❌ อีเมลนี้ถูกใช้งานในระบบแล้ว โปรดใช้อีเมลอื่นหรือเข้าสู่ระบบ");
-        }
-
-        const { data: newUser, error: insertError } = await supabase
-          .from('users')
-          .insert([{ email, password: pass, name, department: dept, role: "REQUESTER" }])
-          .select()
-          .single();
-
-        if (insertError) throw insertError;
-
-        await loadDatabaseFromSupabase();
-        showToast("🎉 สมัครสมาชิกสำเร็จ! กำลังเข้าสู่ระบบ...");
-        try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(newUser)); } catch (e) {}
-        applyUserSession(newUser);
-      } catch (err) {
-        alert("❌ เกิดข้อผิดพลาดในการสมัครสมาชิก: " + err.message);
-      }
-    } else {
-      try {
-        const { data: foundUser, error } = await supabase
-          .from('users')
-          .select('*')
-          .eq('email', email)
-          .eq('password', pass)
-          .maybeSingle();
-
+    try {
+      if (isRegisterMode) {
+        const name = registerName.trim();
+        const department = registerDept.trim();
+        if (!name || !department) return alert('กรุณากรอกชื่อและแผนก');
+        const { data, error } = await supabase.auth.signUp({
+          email, password: loginPassword,
+          options: { data: { name, department } }
+        });
         if (error) throw error;
-
-        if (foundUser) {
-          try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(foundUser)); } catch (e) {}
-          applyUserSession(foundUser);
-          showToast(`🔓 ยินดีต้อนรับคุณ ${foundUser.name} (${foundUser.role})`);
-        } else {
-          alert("❌ อีเมลหรือรหัสผ่านไม่ถูกต้อง!");
+        if (!data.session) {
+          setIsRegisterMode(false);
+          showToast('กรุณาตรวจสอบอีเมลเพื่อยืนยันบัญชี');
         }
-      } catch (err) {
-        alert("❌ ไม่สามารถเชื่อมต่อฐานข้อมูลได้: " + err.message);
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password: loginPassword });
+        if (error) throw error;
       }
+      setLoginPassword('');
+    } catch (err) {
+      alert('ไม่สามารถดำเนินการได้: ' + err.message);
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) return alert('ออกจากระบบไม่สำเร็จ กรุณาลองใหม่');
     setCurrentUser(null);
+    setDb(prev => Object.fromEntries(Object.keys(prev).map(key => [key, []])));
     setIsRegisterMode(false);
-    setLoginEmail("");
-    setLoginPassword("");
-    try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
-    showToast("ออกจากระบบเรียบร้อยแล้ว");
+    setLoginEmail('');
+    setLoginPassword('');
+    showToast('ออกจากระบบเรียบร้อยแล้ว');
   };
 
   const addVisitorRow = () => setVisitorsInput([...visitorsInput, { name: "", id: "" }]);
@@ -649,41 +648,28 @@ export default function App() {
     }
   };
 
-  const approveRequest = async (reqId) => {
+  const reviewRequest = async (reqId, decision, remark) => {
     try {
-      await supabase.from('requests').update({ status: "APPROVED" }).eq('request_id', reqId);
-      await supabase.from('approvals').insert([{
-        request_id: reqId,
-        approver_id: currentUser ? currentUser.user_id : 102,
-        role_type: "IT Supervisor",
-        decision: "APPROVED",
-        remark: "อนุมัติรายการเรียบร้อย"
-      }]);
-
+      const { error } = await supabase.rpc("review_request", {
+        p_request_id: reqId,
+        p_decision: decision,
+        p_remark: remark
+      });
+      if (error) throw error;
       await loadDatabaseFromSupabase();
-      alert(`อนุมัติคำร้อง #REQ-${reqId} เรียบร้อยแล้ว!`);
+      alert(`${decision === "APPROVED" ? "อนุมัติ" : "ปฏิเสธ"}คำร้อง #REQ-${reqId} เรียบร้อยแล้ว`);
     } catch (err) {
       alert("❌ เกิดข้อผิดพลาด: " + err.message);
     }
   };
 
-  const rejectRequest = async (reqId) => {
-    const reason = prompt("ระบุเหตุผลในการไม่อนุมัติ:") || "ไม่อนุมัติเนื่องจากข้อมูลไม่ครบถ้วน";
-    try {
-      await supabase.from('requests').update({ status: "REJECTED" }).eq('request_id', reqId);
-      await supabase.from('approvals').insert([{
-        request_id: reqId,
-        approver_id: currentUser ? currentUser.user_id : 102,
-        role_type: "IT Supervisor",
-        decision: "REJECTED",
-        remark: reason
-      }]);
+  const approveRequest = (reqId) => reviewRequest(reqId, "APPROVED", "อนุมัติรายการเรียบร้อย");
 
-      await loadDatabaseFromSupabase();
-      alert(`ปฏิเสธคำร้อง #REQ-${reqId} เรียบร้อยแล้ว`);
-    } catch (err) {
-      alert("❌ เกิดข้อผิดพลาด: " + err.message);
-    }
+  const rejectRequest = (reqId) => {
+    const reason = prompt("ระบุเหตุผลในการไม่อนุมัติ:");
+    if (reason === null) return;
+    if (!reason.trim()) return alert("กรุณาระบุเหตุผล");
+    return reviewRequest(reqId, "REJECTED", reason.trim());
   };
 
   const parseRequestId = (inputVal) => {
@@ -835,9 +821,19 @@ export default function App() {
   };
 
   const pendings = db.requests.filter(r => r.status === "PENDING");
+  const matchesRequest = (r, query) => {
+    const user = db.users.find(u => u.user_id === r.requester_id);
+    return [r.request_id, `REQ-${r.request_id}`, r.purpose, r.purpose_category, user?.name, user?.department]
+      .some(value => String(value ?? "").toLowerCase().includes(query.trim().toLowerCase()));
+  };
+  const filteredRequests = db.requests.filter(r => (requestStatus === "ALL" || r.status === requestStatus) && matchesRequest(r, requestSearch))
+    .sort((a,b) => requestSort === "new" ? Number(b.request_id)-Number(a.request_id) : Number(a.request_id)-Number(b.request_id));
+  const filteredPendings = pendings.filter(r => matchesRequest(r, approvalSearch));
   const approvedOrInside = db.requests.filter(r => r.status === "APPROVED" || r.status === "CHECKED_IN");
   const insiders = db.requests.filter(r => r.status === "CHECKED_IN");
   const erdData = db[selectedErdTable.toLowerCase()] || [];
+
+  if (["GATEKEEPER", "AUDITOR"].includes(currentUser?.role)) return <RolePages user={currentUser} logout={handleLogout} />;
 
   return (
     <div id="app" className="app-container">
@@ -981,6 +977,7 @@ export default function App() {
                 <span id="headerRoleBadge" className={getRoleBadgeClass(currentUser.role)}>
                   {currentUser.role}
                 </span>
+                <LineConnect key={currentUser.user_id} />
                 <button className="btn btn-sm btn-danger btn-logout" onClick={handleLogout}>
                   ออกจากระบบ
                 </button>
@@ -991,6 +988,7 @@ export default function App() {
           <div className="main-workspace">
             <nav className="sidebar">
               <div className="nav-section-title">เมนูระบบตรวจสอบห้อง DATA CENTER</div>
+              <button className={`nav-item ${currentTab === "dashboard" ? "active" : ""}`} onClick={() => switchTab("dashboard")}><span>ภาพรวมระบบ (Dashboard)</span></button>
 
               {["REQUESTER"].includes(currentUser.role) && (
                 <button
@@ -1070,6 +1068,34 @@ export default function App() {
             </nav>
 
             <main className="content-area">
+              {currentTab === "dashboard" && (
+                <section className="tab-content active v2-dashboard">
+                  <div className="page-header v2-dash-header">
+                    <div><h2>ภาพรวมระบบ Data Center</h2><p>{currentUser.role === "REQUESTER" ? "สถิติคำร้องของคุณ" : "สถิติคำร้องที่บัญชีนี้มีสิทธิ์เข้าถึง"}</p></div>
+                    <button className="btn btn-primary" disabled={dashboardBusy} onClick={async () => { setDashboardBusy(true); try { await loadDatabaseFromSupabase(); } finally { setDashboardBusy(false); } }}>{dashboardBusy ? "กำลังโหลด..." : "อัปเดตข้อมูล"}</button>
+                  </div>
+                  {dashboardError ? <div className="glass-card v2-dash-panel" role="alert">โหลดข้อมูลคำร้องไม่สำเร็จ: {dashboardError}</div> : !dashboardUpdated ? <p>กำลังโหลดข้อมูลคำร้อง...</p> : (() => {
+                    const rows = db.requests;
+                    const states = [["PENDING", "รออนุมัติ", "#b7791f"], ["APPROVED", "อนุมัติแล้ว", "#15803d"], ["REJECTED", "ไม่อนุมัติ", "#dc2626"], ["CHECKED_IN", "อยู่ในพื้นที่", "#2563eb"], ["CLOSED", "เสร็จสิ้น", "#64748b"], ["FLAGGED", "ผิดปกติ", "#9333ea"]];
+                    const counts = states.map(([key,label,color]) => ({key,label,color,count:rows.filter(r=>r.status===key).length}));
+                    const other = rows.length-counts.reduce((a,b)=>a+b.count,0);
+                    if(other) counts.push({key:"OTHER",label:"อื่น ๆ",color:"#64748b",count:other});
+                    const dayKey = d => new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Bangkok",year:"numeric",month:"2-digit",day:"2-digit"}).format(d);
+                    const days = Array.from({length:7},(_,i)=>{const d=new Date(Date.now()-(6-i)*86400000);return {key:dayKey(d),label:new Intl.DateTimeFormat("th-TH",{timeZone:"Asia/Bangkok",day:"numeric",month:"short"}).format(d)};}).map(d=>({...d,count:rows.filter(r=>r.created_at && Number.isFinite(Date.parse(r.created_at)) && dayKey(new Date(r.created_at))===d.key).length}));
+                    const max = Math.max(1,...days.map(d=>d.count));
+                    return <>
+                      <div className="v2-kpis">{[{label:"คำร้องทั้งหมด",count:rows.length,color:"#0067b8"},...counts.slice(0,3)].map(k=><div className="glass-card v2-kpi" key={k.label} style={{borderTopColor:k.color}}><span>{k.label}</span><strong>{k.count.toLocaleString("th-TH")}</strong></div>)}</div>
+                      <div className="v2-dash-grid">
+                        <div className="glass-card v2-dash-panel"><h3>คำร้องใหม่ 7 วันล่าสุด</h3><div className="v2-bars">{days.map(d=><div className="v2-bar-col" key={d.key}><strong>{d.count}</strong><div className="v2-bar-track"><div style={{height:`${d.count/max*100}%`}} /></div><small>{d.label}</small></div>)}</div></div>
+                        <div className="glass-card v2-dash-panel"><h3>สัดส่วนสถานะคำร้อง</h3>{counts.map(k=><div className="v2-status-row" key={k.key}><div><span>{k.label}</span><strong>{k.count}</strong></div><div className="v2-status-track"><div style={{width:`${rows.length?k.count/rows.length*100:0}%`,background:k.color}}/></div></div>)}</div>
+                      </div>
+                      <div className="glass-card v2-dash-panel"><h3>คำร้องล่าสุด</h3>{!rows.length ? <p>ยังไม่มีคำร้อง</p> : <div className="v2-table-scroll"><table className="data-table"><thead><tr><th>เลขคำร้อง</th><th>วันที่สร้าง</th><th>สถานะ</th></tr></thead><tbody>{[...rows].sort((a,b)=>String(b.created_at||"").localeCompare(String(a.created_at||""))).slice(0,5).map(r=><tr key={r.request_id}><td>REQ-{r.request_id}</td><td>{r.created_at ? new Date(r.created_at).toLocaleString("th-TH",{timeZone:"Asia/Bangkok"}) : "—"}</td><td>{counts.find(k=>k.key===r.status)?.label || r.status}</td></tr>)}</tbody></table></div>}</div>
+                      <p className="text-muted">อัปเดตล่าสุด: {dashboardUpdated.toLocaleString("th-TH",{timeZone:"Asia/Bangkok"})} · สถิติจากรายการที่โหลดได้ (ไม่ใช่ยอดรวมทั้งฐานข้อมูล)</p>
+                    </>;
+                  })()}
+                </section>
+              )}
+
               {currentTab === "create-request" && (
                 <section className="tab-content active">
                   <div className="page-header">
@@ -1196,7 +1222,12 @@ export default function App() {
                           เพิ่มผู้เข้าห้อง
                         </button>
                       </div>
-                      <div className="table-responsive">
+                      <div className="request-toolbar">
+                      <label>ค้นหาคำร้องรออนุมัติ<input className="form-control" value={approvalSearch} onChange={e => setApprovalSearch(e.target.value)} placeholder="REQ-ID / วัตถุประสงค์" /></label>
+                      <button className="btn btn-secondary" onClick={() => setApprovalSearch("")}>ล้างการค้นหา</button>
+                    </div>
+                    <p className="request-count">แสดง {filteredPendings.length} จาก {pendings.length} รายการที่รออนุมัติ</p>
+                    <div className="table-responsive">
                         <table className="data-table">
                           <thead>
                             <tr>
@@ -1386,14 +1417,14 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody>
-                          {pendings.length === 0 ? (
+                          {filteredPendings.length === 0 ? (
                             <tr>
                               <td colSpan="7" className="text-center text-sm">
-                                ไม่มีรายการคำร้องที่รอการอนุมัติในขณะนี้
+                                ไม่พบคำร้องรออนุมัติที่ตรงกับการค้นหา
                               </td>
                             </tr>
                           ) : (
-                            pendings.map((r) => {
+                            filteredPendings.map((r) => {
                               const user = db.users.find((u) => u.user_id === r.requester_id);
                               const visitors = db.visitors.filter((v) => v.request_id === r.request_id);
                               const equips = db.equipments.filter((e) => e.request_id === r.request_id);
